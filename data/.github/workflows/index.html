@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Crypto Paper Trader Dashboard</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --border: #334155;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --green: #22c55e;
+      --red: #ef4444;
+      --accent: #38bdf8;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
+    body { background: var(--bg); color: var(--text); padding: 24px; max-width: 1200px; margin: 0 auto; }
+    header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 24px; }
+    h1 { font-size: 1.6rem; }
+    .meta { color: var(--muted); font-size: 0.9rem; }
+    .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; margin-bottom: 24px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 18px; }
+    .stat-label { color: var(--muted); font-size: 0.85rem; margin-bottom: 6px; }
+    .stat-val { font-size: 1.6rem; font-weight: 700; }
+    .pos { color: var(--green); }
+    .neg { color: var(--red); }
+    section { margin-bottom: 24px; }
+    h2 { font-size: 1.15rem; margin-bottom: 12px; color: var(--accent); }
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.92rem; }
+    th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    th { color: var(--muted); font-weight: 600; font-size: 0.82rem; text-transform: uppercase; }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 0.8rem; font-weight: 600; background: #0ea5e922; color: var(--accent); }
+    .reason { color: var(--muted); font-size: 0.82rem; max-width: 320px; }
+    .weights { display: flex; flex-wrap: wrap; gap: 10px; }
+    .weight-pill { background: #0f172a; border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; font-size: 0.85rem; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Crypto Paper Trader</h1>
+      <div class="meta">24/7 Automated Breakout Scanner • Top 100 USDT • TP +2% / SL -3%</div>
+    </div>
+    <div class="meta" id="last-updated">Loading...</div>
+  </header>
+
+  <div class="stats">
+    <div class="card">
+      <div class="stat-label">All-Time P&amp;L</div>
+      <div class="stat-val" id="all-time-pnl">$0.00</div>
+      <div class="meta" id="all-time-pct">0.00%</div>
+    </div>
+    <div class="card">
+      <div class="stat-label">Daily P&amp;L (UTC)</div>
+      <div class="stat-val" id="daily-pnl">$0.00</div>
+      <div class="meta" id="daily-pct">0.00%</div>
+    </div>
+    <div class="card">
+      <div class="stat-label">Total Equity</div>
+      <div class="stat-val" id="total-equity">$5,000.00</div>
+      <div class="meta" id="cash-left">Cash: $5,000.00</div>
+    </div>
+    <div class="card">
+      <div class="stat-label">Open Positions</div>
+      <div class="stat-val" id="open-count">0 / 10</div>
+      <div class="meta" id="win-loss">W: 0 • L: 0</div>
+    </div>
+  </div>
+
+  <section class="card">
+    <h2>Account Balance Over Time</h2>
+    <canvas id="equityChart" height="90"></canvas>
+  </section>
+
+  <section class="card">
+    <h2>Adaptive Signal Weights (Auto-Evolving)</h2>
+    <div class="weights" id="weights"></div>
+  </section>
+
+  <section class="card">
+    <h2>Open Trades</h2>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Coin</th>
+            <th>Amount</th>
+            <th>Entry Price</th>
+            <th>Current Price</th>
+            <th>P&amp;L</th>
+            <th>Score</th>
+            <th>Why Bought</th>
+          </tr>
+        </thead>
+        <tbody id="open-body"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Closed Trade History</h2>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Coin</th>
+            <th>Entry → Exit</th>
+            <th>P&amp;L</th>
+            <th>Score</th>
+            <th>Outcome</th>
+            <th>Closed (UTC)</th>
+          </tr>
+        </thead>
+        <tbody id="closed-body"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <script>
+    const fmtUSD = (n) => (n >= 0 ? "+" : "-") + "$" + Math.abs(n).toFixed(2);
+    const fmtPrice = (n) => "$" + Number(n).toLocaleString(undefined, { maximumFractionDigits: 6 });
+
+    async function loadDashboard() {
+      const res = await fetch("./data/portfolio.json?t=" + Date.now());
+      const data = await res.json();
+
+      document.getElementById("last-updated").textContent =
+        data.last_updated ? "Last scan: " + new Date(data.last_updated).toLocaleString() : "Waiting for first scan";
+
+      const allTimePnl = data.total_equity - data.starting_balance;
+      const allTimePct = (allTimePnl / data.starting_balance) * 100;
+      const dailyBase = data.daily_start_equity || data.starting_balance;
+      const dailyPnl = data.total_equity - dailyBase;
+      const dailyPct = dailyBase ? (dailyPnl / dailyBase) * 100 : 0;
+
+      const atEl = document.getElementById("all-time-pnl");
+      atEl.textContent = fmtUSD(allTimePnl);
+      atEl.className = "stat-val " + (allTimePnl >= 0 ? "pos" : "neg");
+      document.getElementById("all-time-pct").textContent = (allTimePct >= 0 ? "+" : "") + allTimePct.toFixed(2) + "%";
+
+      const dEl = document.getElementById("daily-pnl");
+      dEl.textContent = fmtUSD(dailyPnl);
+      dEl.className = "stat-val " + (dailyPnl >= 0 ? "pos" : "neg");
+      document.getElementById("daily-pct").textContent = (dailyPct >= 0 ? "+" : "") + dailyPct.toFixed(2) + "%";
+
+      document.getElementById("total-equity").textContent = "$" + data.total_equity.toFixed(2);
+      document.getElementById("cash-left").textContent = "Cash: $" + data.cash.toFixed(2);
+      document.getElementById("open-count").textContent = `${data.open_positions.length} / 10`;
+      document.getElementById("win-loss").textContent =
+        `W: ${data.signal_stats?.wins || 0} • L: ${data.signal_stats?.losses || 0}`;
+
+      const wWrap = document.getElementById("weights");
+      wWrap.innerHTML = Object.entries(data.signal_weights || {})
+        .map(([k, v]) => `<div class="weight-pill"><strong>${k.replace("_", " ")}:</strong> ${Number(v).toFixed(2)}x</div>`)
+        .join("");
+
+      const openBody = document.getElementById("open-body");
+      if (!data.open_positions.length) {
+        openBody.innerHTML = `<tr><td colspan="7" class="meta">No open trades yet. Scanner checks every 15 minutes.</td></tr>`;
+      } else {
+        openBody.innerHTML = data.open_positions.map(p => `
+          <tr>
+            <td><strong>${p.base}</strong> <span class="meta">${p.symbol}</span></td>
+            <td>${p.quantity}</td>
+            <td>${fmtPrice(p.entry_price)}</td>
+            <td>${fmtPrice(p.current_price)}</td>
+            <td class="${p.pnl_usd >= 0 ? "pos" : "neg"}">
+              ${fmtUSD(p.pnl_usd)}<br><small>(${p.pnl_pct >= 0 ? "+" : ""}${p.pnl_pct.toFixed(2)}%)</small>
+            </td>
+            <td><span class="badge">${p.confidence_score}/100</span></td>
+            <td class="reason">${p.reason}</td>
+          </tr>
+        `).join("");
+      }
+
+      const closedBody = document.getElementById("closed-body");
+      if (!data.closed_trades.length) {
+        closedBody.innerHTML = `<tr><td colspan="6" class="meta">No closed trades yet.</td></tr>`;
+      } else {
+        closedBody.innerHTML = data.closed_trades.map(t => `
+          <tr>
+            <td><strong>${t.base}</strong> <span class="meta">${t.symbol}</span></td>
+            <td>${fmtPrice(t.entry_price)} → ${fmtPrice(t.exit_price)}</td>
+            <td class="${t.pnl_usd >= 0 ? "pos" : "neg"}">
+              ${fmtUSD(t.pnl_usd)} (${t.pnl_pct >= 0 ? "+" : ""}${t.pnl_pct.toFixed(2)}%)
+            </td>
+            <td><span class="badge">${t.confidence_score}/100</span></td>
+            <td>${t.exit_reason}</td>
+            <td class="meta">${new Date(t.closed_at).toLocaleString()}</td>
+          </tr>
+        `).join("");
+      }
+
+      const hist = data.equity_history || [];
+      new Chart(document.getElementById("equityChart"), {
+        type: "line",
+        data: {
+          labels: hist.map(h => new Date(h.timestamp).toLocaleDateString()),
+          datasets: [{
+            label: "Total Equity ($)",
+            data: hist.map(h => h.equity),
+            borderColor: "#38bdf8",
+            backgroundColor: "rgba(56,189,248,0.12)",
+            fill: true,
+            tension: 0.25,
+            pointRadius: 2
+          }]
+        },
+        options: {
+          plugins: { legend: { display: false } },
+          scales: {
+            x: { ticks: { color: "#94a3b8", maxTicksLimit: 8 }, grid: { color: "#33415544" } },
+            y: { ticks: { color: "#94a3b8" }, grid: { color: "#33415544" } }
+          }
+        }
+      });
+    }
+
+    loadDashboard();
+  </script>
+</body>
+</html>
